@@ -59,6 +59,21 @@
         border-color: #5eead4;
         box-shadow: 0 0 0 3px rgba(20, 184, 166, 0.24);
       }
+      .voice-controls { display: flex; flex-wrap: wrap; gap: 8px; align-items: center; max-width: 100%; }
+      .voice-controls label { color: #d1d5db; font-size: 13px; font-weight: 700; }
+      .voice-controls .prefix-option { display: inline-flex; align-items: center; gap: 4px; }
+      .prefix-option input { accent-color: var(--green); }
+      .voice-controls select {
+        max-width: min(100%, 230px);
+        border: 1px solid var(--line);
+        border-radius: 10px;
+        background: #fffdf7;
+        color: var(--ink);
+        padding: 8px 10px;
+        font: inherit;
+        font-size: 13px;
+      }
+      .actions button:disabled, .voice-controls select:disabled { cursor: not-allowed; opacity: 0.55; }
       .status-grid { display: grid; grid-template-columns: repeat(4, minmax(0, 1fr)); gap: 14px; margin-bottom: 18px; }
       .view-tabs { display: flex; gap: 8px; margin: 0 0 14px; }
       .view-tab {
@@ -178,7 +193,18 @@
         <div class="actions">
           <a class="btn" href="/detector-admin/alerts-dashboard">급등/급락 현황</a>
           <a class="btn" href="/detector-admin/orderbook-dashboard">호가벽 감지 현황</a>
-          <button id="ttsButton" class="btn tts-off" type="button">음성 알림 활성화</button>
+          <button id="ttsButton" class="btn tts-off" type="button" disabled>음성 알림 활성화</button>
+          <div class="voice-controls">
+            <label for="ttsVoice">알림 목소리</label>
+            <select id="ttsVoice" disabled>
+              <option value="">브라우저 기본값</option>
+            </select>
+            <label class="prefix-option">
+              <input id="ttsPrefix" type="checkbox" checked disabled>
+              ‘봇감지’ 붙여 읽기
+            </label>
+            <button id="ttsPreview" class="btn" type="button" disabled>미리 듣기</button>
+          </div>
         </div>
       </section>
 
@@ -299,7 +325,12 @@
       let initialized = false;
       let ttsEnabled = false;
       const speechQueue = [];
-      let isSpeaking = false;
+      const synth = typeof SpeechSynthesisUtterance === "function" ? window.speechSynthesis : null;
+      const voiceStorageKey = "botDashboard.ttsVoice";
+      const prefixStorageKey = "botDashboard.ttsPrefix";
+      let koreanVoices = [];
+      let preferredVoice = "";
+      let currentSpeech = null;
       let activeView = "live";
       let historyPageNumber = 1;
       let historyTotalPages = 1;
@@ -310,6 +341,9 @@
       const ttsState = document.getElementById("ttsState");
       const statusBody = document.getElementById("statusBody");
       const ttsButton = document.getElementById("ttsButton");
+      const ttsVoice = document.getElementById("ttsVoice");
+      const ttsPrefix = document.getElementById("ttsPrefix");
+      const ttsPreview = document.getElementById("ttsPreview");
       const liveTab = document.getElementById("liveTab");
       const historyTab = document.getElementById("historyTab");
       const livePanel = document.getElementById("livePanel");
@@ -373,34 +407,52 @@
         })[character]);
       }
 
+      function updateVoiceOptions() {
+        koreanVoices = synth.getVoices().filter((voice) => /^ko(?:-|$)/i.test(voice.lang));
+        const defaultOption = document.createElement("option");
+        defaultOption.value = "";
+        defaultOption.textContent = "브라우저 기본값";
+        const voiceOptions = koreanVoices.map((voice) => {
+          const option = document.createElement("option");
+          option.value = voice.voiceURI;
+          option.textContent = voice.name;
+          return option;
+        });
+        ttsVoice.replaceChildren(defaultOption, ...voiceOptions);
+        ttsVoice.value = koreanVoices.some((voice) => voice.voiceURI === preferredVoice) ? preferredVoice : "";
+        ttsVoice.disabled = koreanVoices.length === 0;
+      }
+
       function playNextSpeech() {
-        if (!ttsEnabled || !("speechSynthesis" in window) || isSpeaking) return;
+        if (!synth || currentSpeech) return;
         const text = speechQueue.shift();
         if (!text) return;
 
-        isSpeaking = true;
         const utterance = new SpeechSynthesisUtterance(text);
         utterance.lang = "ko-KR";
+        const voice = koreanVoices.find((candidate) => candidate.voiceURI === ttsVoice.value);
+        if (voice) utterance.voice = voice;
         utterance.rate = 1.05;
-        utterance.onend = () => {
-          isSpeaking = false;
+        utterance.onend = utterance.onerror = () => {
+          if (currentSpeech !== utterance) return;
+          currentSpeech = null;
           playNextSpeech();
         };
-        utterance.onerror = () => {
-          isSpeaking = false;
-          playNextSpeech();
-        };
-        window.speechSynthesis.speak(utterance);
+        currentSpeech = utterance;
+        synth.speak(utterance);
       }
 
       function enqueueSpeech(text) {
-        if (!ttsEnabled || !("speechSynthesis" in window)) return;
         speechQueue.push(text);
         playNextSpeech();
       }
 
+      function marketSpeechText(name) {
+        return ttsPrefix.checked ? `봇감지 ${name}` : name;
+      }
+
       function speakMarket(item) {
-        enqueueSpeech(`봇감지 ${item.korean_name || item.market}`);
+        if (ttsEnabled) enqueueSpeech(marketSpeechText(item.korean_name || item.market));
       }
 
       function render(items) {
@@ -548,6 +600,39 @@
         }
       });
 
+      if (synth) {
+        ttsButton.disabled = false;
+        ttsPrefix.disabled = false;
+        ttsPreview.disabled = false;
+        try {
+          preferredVoice = window.localStorage.getItem(voiceStorageKey) || "";
+          ttsPrefix.checked = window.localStorage.getItem(prefixStorageKey) !== "false";
+        } catch {
+          // Speech preferences still work when browser storage is unavailable.
+        }
+        synth.addEventListener("voiceschanged", updateVoiceOptions);
+        updateVoiceOptions();
+      } else {
+        ttsState.textContent = "지원 안 됨";
+      }
+
+      ttsVoice.addEventListener("change", () => {
+        preferredVoice = ttsVoice.value;
+        try {
+          window.localStorage.setItem(voiceStorageKey, preferredVoice);
+        } catch {
+          // Keep the current selection for this page.
+        }
+      });
+      ttsPrefix.addEventListener("change", () => {
+        try {
+          window.localStorage.setItem(prefixStorageKey, String(ttsPrefix.checked));
+        } catch {
+          // Keep the current setting for this page.
+        }
+      });
+      ttsPreview.addEventListener("click", () => enqueueSpeech(marketSpeechText("비트코인")));
+
       ttsButton.addEventListener("click", () => {
         ttsEnabled = !ttsEnabled;
         ttsState.textContent = ttsEnabled ? "켜짐" : "꺼짐";
@@ -556,10 +641,10 @@
         ttsButton.classList.toggle("tts-off", !ttsEnabled);
         if (ttsEnabled) {
           enqueueSpeech("봇 감지 음성 알림을 시작합니다");
-        } else if ("speechSynthesis" in window) {
+        } else {
           speechQueue.length = 0;
-          isSpeaking = false;
-          window.speechSynthesis.cancel();
+          currentSpeech = null;
+          synth.cancel();
         }
       });
 
