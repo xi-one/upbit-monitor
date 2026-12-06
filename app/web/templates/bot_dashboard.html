@@ -400,7 +400,7 @@
       }
 
       function speakMarket(item) {
-        enqueueSpeech(item.korean_name || item.market);
+        enqueueSpeech(`봇감지 ${item.korean_name || item.market}`);
       }
 
       function render(items) {
